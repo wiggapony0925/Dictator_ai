@@ -1,16 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import { Box, Card, Text, Skeleton, Flex } from '@radix-ui/themes';
 
-interface Segment {
-    id: number;
-    text: string;
-}
+import type { WordAlignment, Segment } from '../types';
 
 interface ReaderProps {
     pdfUrl: string;
     segments: Segment[];
     currentSegmentIndex: number;
     onSegmentClick: (index: number) => void;
+    currentWord: WordAlignment | null;
 }
 
 export const Reader: React.FC<ReaderProps> = ({
@@ -18,6 +16,7 @@ export const Reader: React.FC<ReaderProps> = ({
     segments,
     currentSegmentIndex,
     onSegmentClick,
+    currentWord
 }) => {
     const activeRef = useRef<HTMLDivElement>(null);
 
@@ -27,7 +26,45 @@ export const Reader: React.FC<ReaderProps> = ({
         }
     }, [currentSegmentIndex]);
 
-    // Early return handled in render now to support loading state
+    // Helper to render text with word highlight
+    const renderSegmentText = (text: string, isActive: boolean) => {
+        if (!isActive || !currentWord) return text;
+
+        // Note: Simple string matching is brittle if multiple same words exist.
+        // Ideally we use offsets. Backend "alignment" might have character start/end too if using whisper verbose?
+        // Whisper Alignment: start/end times + word text. No char offset.
+        // We can highlight ALL occurrences of the word in the segment? Or try to be smarter?
+        // Since we don't have exact char offsets from backend for the TEXT string (only audio time), 
+        // we will highlight based on the currentWord.word content.
+        // Better yet, if we can match the sequence.
+
+        // For now, let's just highlight the word if it matches currentWord.word
+        // To avoid highlighting "act" in "action", we match word boundaries or split by space.
+
+        const words = text.split(' ');
+        return words.map((w, i) => {
+            // Very basic matching: normalized basic cleanup
+            const cleanW = w.replace(/[.,/#!$%^&*;:{}=\-_`~()]/g, "").toLowerCase();
+            const cleanTarget = currentWord.word.trim().replace(/[.,/#!$%^&*;:{}=\-_`~()]/g, "").toLowerCase();
+
+            // This is imprecise but good visual feedback for now.
+            // A more robust way requires char-level alignment from backend.
+            const isMatch = cleanW === cleanTarget;
+
+            return (
+                <span
+                    key={i}
+                    style={{
+                        backgroundColor: isMatch ? '#00ff0050' : 'transparent',
+                        borderRadius: '2px',
+                        transition: 'background-color 0.1s'
+                    }}
+                >
+                    {w}{' '}
+                </span>
+            );
+        });
+    };
 
     return (
         <Box p="4" style={{ height: '100%', overflowY: 'auto' }}>
@@ -51,7 +88,7 @@ export const Reader: React.FC<ReaderProps> = ({
                                         fontWeight: isActive ? 500 : 400
                                     }}
                                 >
-                                    {seg.text}
+                                    {renderSegmentText(seg.text, isActive)}
                                 </Text>
                             </Card>
                         </Box>

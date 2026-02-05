@@ -11,6 +11,8 @@ import { Dropzone } from './components/Dropzone';
 import { Upload, Trash2, FileText, File } from 'lucide-react';
 import './styles/main.scss';
 
+import { SummaryDialog } from './components/SummaryDialog';
+
 function App() {
   const {
     apiKey,
@@ -32,6 +34,8 @@ function App() {
     speed, setSpeed,
     modelStrategy, setModelStrategy,
     hasStartedReading,
+    currentWord, // New
+    playSegmentWord, // New logic
 
   } = useDictator();
 
@@ -113,6 +117,9 @@ function App() {
               </Button>
             </form>
 
+            {/* Summary Dialog (New) */}
+            <SummaryDialog file={file} pdfUrl={pdfUrl} apiKey={apiKey} />
+
             {/* Navbar Controls */}
             <SettingsDialog
               apiKey={apiKey}
@@ -146,7 +153,6 @@ function App() {
         {pdfUrl ? (
           isMobile ? (
             /* Mobile Layout: Toggle View */
-            /* Mobile Layout: Toggle View */
             <div style={{ height: '100%', overflow: 'hidden', position: 'relative' }}>
               {/* PDF Layer - Always mounted, hidden via CSS */}
               <div style={{ height: '100%', display: mobileView === 'pdf' ? 'block' : 'none' }}>
@@ -155,6 +161,8 @@ function App() {
                   currentSegment={currentSegment}
                   segments={segments}
                   onSegmentClick={playSegment}
+                  currentWord={currentWord}
+                  onWordClick={playSegmentWord}
                 />
               </div>
 
@@ -165,6 +173,7 @@ function App() {
                   segments={segments}
                   currentSegmentIndex={currentSegmentIndex}
                   onSegmentClick={playSegment}
+                  currentWord={currentWord}
                 />
               </div>
             </div>
@@ -179,6 +188,8 @@ function App() {
                     currentSegment={currentSegment}
                     segments={segments}
                     onSegmentClick={playSegment}
+                    currentWord={currentWord}
+                    onWordClick={playSegmentWord}
                   />
                 </Panel>
 
@@ -193,6 +204,7 @@ function App() {
                     segments={segments}
                     currentSegmentIndex={currentSegmentIndex}
                     onSegmentClick={playSegment}
+                    currentWord={currentWord}
                   />
                 </Panel>
               </PanelGroup>
@@ -233,7 +245,6 @@ function App() {
       )}
 
 
-      {/* Error Toast */}
       {/* Error Toast */}
       {error && (
         <Box position="absolute" top="5" right="5" style={{ zIndex: 9999 }}>

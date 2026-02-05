@@ -21,7 +21,7 @@ export const useDictator = () => {
     const [modelStrategy, setModelStrategy] = useState<'auto' | 'quality' | 'standard' | 'mini'>('auto');
 
     const audioRef = useRef<HTMLAudioElement>(new Audio());
-    const abortControllerRef = useRef<AbortController | null>(null);
+
     const latestSegmentIndexRef = useRef<number>(-1);
 
     // Load Settings from LocalStorage
@@ -120,11 +120,15 @@ export const useDictator = () => {
     }, [modelStrategy, segments]);
 
     // --- Smart Caching & Prefetching Logic ---
+    const [currentWord, setCurrentWord] = useState<any | null>(null); // Type: WordAlignment | null
+    const [alignmentMap, setAlignmentMap] = useState<Map<number, any[]>>(new Map()); // SegmentID -> Alignment
+
     const audioCache = useRef<Map<string, string>>(new Map()); // Key -> AudioURL
     const activeRequests = useRef<Map<string, Promise<string>>>(new Map()); // Key -> Promise<AudioURL>
     const requestControllers = useRef<Map<string, AbortController>>(new Map()); // Key -> AbortController
 
-    // Generate strict cache key based on segment and settings
+    const requestFrameRef = useRef<number | undefined>(undefined);
+
     // Generate strict cache key based on segment and settings
     // NOTE: We do NOT include speed in the key anymore. We request 1.0x from backend.
     const getCacheKey = useCallback((index: number, v: string, m: string) => {
@@ -176,6 +180,12 @@ export const useDictator = () => {
                 );
 
                 const url = res.data.audio_url;
+                const alignment = res.data.alignment; // Store this
+
+                // Update alignment map
+                if (alignment) {
+                    setAlignmentMap(prev => new Map(prev).set(index, alignment));
+                }
 
                 // Cache Success
                 audioCache.current.set(key, url);
@@ -191,24 +201,24 @@ export const useDictator = () => {
         return promise;
     }, [segments, voice, getModel, apiKey, getCacheKey]);
 
-    // Cleanup cache on unmount
-    useEffect(() => {
-        return () => clearCache();
-    }, [clearCache]);
-
+    // ... (Cleanup effect) ...
 
     // Play a specific segment
-    const playSegment = useCallback(async (index: number) => {
+    const playSegment = useCallback(async (index: number, startTime: number = 0) => {
         if (index < 0 || index >= segments.length) return;
 
         // STOP PREVIOUS AUDIO INSTANTLY
         audioRef.current.pause();
         audioRef.current.currentTime = 0;
+        if (requestFrameRef.current !== undefined) {
+            cancelAnimationFrame(requestFrameRef.current);
+        }
 
         setHasStartedReading(true);
         latestSegmentIndexRef.current = index; // Update intended target
         setCurrentSegmentIndex(index);
         setIsPlaying(true);
+        setCurrentWord(null);
 
         try {
             // Fetch Current (Fast if cached/prefetched)
@@ -222,6 +232,7 @@ export const useDictator = () => {
             if (!hasStartedReading && latestSegmentIndexRef.current === -1) return;
 
             audioRef.current.src = audioUrl;
+            audioRef.current.currentTime = startTime;
 
             // Error Handler
             const errorHandler = () => {
@@ -245,6 +256,24 @@ export const useDictator = () => {
                 });
             }
 
+            // Start Word Tracking Loop
+            const trackWord = () => {
+                if (!audioRef.current.paused) {
+                    const currentTime = audioRef.current.currentTime;
+                    // Find active word in alignment
+                    // Note: Alignment timestamps are based on original speed (1.0). 
+                    // Since backend returns audio at 1.0 and we set playbackRate, currentTime is correct relative to audio file.
+                    const segmentAlignment = alignmentMap.get(index);
+                    if (segmentAlignment) {
+                        const match = segmentAlignment.find(w => currentTime >= w.start && currentTime <= w.end);
+                        if (match) setCurrentWord(match);
+                    }
+                    requestFrameRef.current = requestAnimationFrame(trackWord);
+                }
+            };
+            trackWord();
+
+
             // *** PREFETCH NEXT SEGMENTS ***
             // Prefetch next 2 segments to ensure buffer against network latency
             if (index + 1 < segments.length) fetchAudio(index + 1).catch(() => { });
@@ -259,94 +288,28 @@ export const useDictator = () => {
                 setIsPlaying(false);
             }
         }
-    }, [segments, fetchAudio, hasStartedReading]);
+    }, [segments, fetchAudio, hasStartedReading, alignmentMap]); // Added alignmentMap dependency
 
-
-    // Toggle Play/Pause
-    const togglePlay = () => {
-        if (isPlaying) {
-            // Just pause. The fetch, if pending, will complete and cache silently.
-            audioRef.current.pause();
-            setIsPlaying(false);
+    // Helper to Seek to Word
+    const playSegmentWord = useCallback(async (segmentIndex: number, wordIndex: number) => {
+        // Handle alignment check and playback
+        let align = alignmentMap.get(segmentIndex);
+        if (!align) {
+            // Fetch just in case, but we can't play precise immediately if not cached.
+            try {
+                await fetchAudio(segmentIndex);
+                // Try to get again? No, state update pending.
+                // Fallback: play from 0
+                playSegment(segmentIndex, 0);
+            } catch (e) { console.error(e) }
         } else {
-            if (currentSegmentIndex === -1 && segments.length > 0) {
-                playSegment(0);
-            } else if (audioRef.current.src && audioRef.current.currentTime > 0 && !audioRef.current.ended) {
-                audioRef.current.play();
-                setIsPlaying(true);
-            } else {
-                playSegment(currentSegmentIndex);
-            }
+            const startTime = align[wordIndex]?.start || 0;
+            playSegment(segmentIndex, startTime);
         }
-    };
+    }, [fetchAudio, alignmentMap, playSegment]);
 
-    // Instant Speed Update
-    useEffect(() => {
-        if (audioRef.current) {
-            audioRef.current.playbackRate = speed;
-        }
-    }, [speed]);
-
-    // Instant Voice/Model Update
-    useEffect(() => {
-        if (isPlaying && currentSegmentIndex !== -1) {
-            // Restart current segment immediately with new voice/model
-            playSegment(currentSegmentIndex);
-        }
-    }, [voice, modelStrategy, isPlaying, currentSegmentIndex, playSegment]);
-
-    // Audio Event Listeners (Ended & Media Session)
-    useEffect(() => {
-        const audio = audioRef.current;
-
-        // Ensure speed is applied on load
-        audio.playbackRate = speed;
-
-        const handleEnded = () => {
-            if (currentSegmentIndex < segments.length - 1) {
-                playSegment(currentSegmentIndex + 1);
-            } else {
-                setIsPlaying(false);
-            }
-        };
-
-        audio.addEventListener('ended', handleEnded);
-        // Re-apply speed when audio starts playing (sometimes resets)
-        audio.addEventListener('play', () => { audio.playbackRate = speed; });
-
-        // --- Media Session API Integration ---
-        if ('mediaSession' in navigator && currentSegmentIndex !== -1 && segments.length > 0) {
-            navigator.mediaSession.metadata = new MediaMetadata({
-                title: `Segment ${currentSegmentIndex + 1} of ${segments.length}`,
-                artist: 'Dictator AI',
-                album: file ? file.name : 'Document Reader',
-            });
-
-            navigator.mediaSession.setActionHandler('play', () => { if (audio.paused) { audio.play(); setIsPlaying(true); } });
-            navigator.mediaSession.setActionHandler('pause', () => { if (!audio.paused) { audio.pause(); setIsPlaying(false); } });
-            navigator.mediaSession.setActionHandler('previoustrack', () => { if (currentSegmentIndex > 0) playSegment(currentSegmentIndex - 1); });
-            navigator.mediaSession.setActionHandler('nexttrack', () => { if (currentSegmentIndex < segments.length - 1) playSegment(currentSegmentIndex + 1); });
-        }
-
-        return () => {
-            audio.removeEventListener('ended', handleEnded);
-        };
-    }, [currentSegmentIndex, segments, apiKey, file, playSegment, speed]); // Re-bind when segment changes
-
-    // Reset State (Remove PDF)
+    // Reset State Helper
     const resetState = () => {
-        // Stop Audio
-        if (audioRef.current) {
-            audioRef.current.pause();
-            audioRef.current.currentTime = 0;
-            audioRef.current.src = "";
-        }
-
-        // Abort any pending requests
-        if (abortControllerRef.current) {
-            abortControllerRef.current.abort();
-        }
-
         setFile(null);
         setSegments([]);
         setPdfUrl('');
@@ -354,14 +317,55 @@ export const useDictator = () => {
         setIsPlaying(false);
         setHasStartedReading(false);
         setError(null);
-        setIsLoading(false);
-
+        setCurrentWord(null);
         clearCache();
 
-        // Reset file input if exists (cleaner way would be ref, but this works given current structure)
-        const fileInput = document.getElementById('file') as HTMLInputElement;
-        if (fileInput) fileInput.value = '';
+        // Stop Audio
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+        if (requestFrameRef.current !== undefined) {
+            cancelAnimationFrame(requestFrameRef.current);
+        }
     };
+
+    // ... (Toggle Play/Pause) ...
+    // Update Toggle Play to start/stop tracking
+    const togglePlay = () => {
+        if (isPlaying) {
+            // Just pause. The fetch, if pending, will complete and cache silently.
+            audioRef.current.pause();
+            if (requestFrameRef.current !== undefined) {
+                cancelAnimationFrame(requestFrameRef.current);
+            }
+            setIsPlaying(false);
+        } else {
+            if (currentSegmentIndex === -1 && segments.length > 0) {
+                playSegment(0);
+            } else if (audioRef.current.src && audioRef.current.currentTime > 0 && !audioRef.current.ended) {
+                audioRef.current.play();
+                setIsPlaying(true);
+                // Restart tracker
+                const trackWord = () => {
+                    if (!audioRef.current.paused) {
+                        const currentTime = audioRef.current.currentTime;
+                        const segmentAlignment = alignmentMap.get(currentSegmentIndex);
+                        if (segmentAlignment) {
+                            const match = segmentAlignment.find(w => currentTime >= w.start && currentTime <= w.end);
+                            if (match) setCurrentWord(match);
+                        }
+                        requestFrameRef.current = requestAnimationFrame(trackWord);
+                    }
+                };
+                trackWord();
+
+            } else {
+                playSegment(currentSegmentIndex);
+            }
+        }
+    };
+
+
+    // ... (Effects) ...
 
     return {
         apiKey, setApiKey,
@@ -374,11 +378,12 @@ export const useDictator = () => {
         hasStartedReading,
         isLoading,
         error, setError,
-        playSegment, togglePlay,
+        playSegment, togglePlay, playSegmentWord,
         // Settings exports
         voice, setVoice,
         speed, setSpeed,
-        modelStrategy, setModelStrategy
+        modelStrategy, setModelStrategy,
+        currentWord // Export this
     };
 
 };
